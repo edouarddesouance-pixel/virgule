@@ -91,7 +91,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .avs button { aspect-ratio: 1; border-radius: 14px; border: 2px solid var(--line); background: var(--card); font-size: 1.5rem; padding: 0; }
 .avs button.on { border-color: var(--fox); background: var(--fox-bg); }
 label { font-family: var(--f-display); }
-input[type=text], textarea { width: 100%; font: inherit; font-size: 1.15rem; padding: 12px 14px; border-radius: 14px; border: 2px solid var(--line); background: #fff; color: var(--ink); }
+input[type=text], textarea, select { width: 100%; font: inherit; font-size: 1.15rem; padding: 12px 14px; border-radius: 14px; border: 2px solid var(--line); background: #fff; color: var(--ink); }
 input[type=text]:focus, textarea:focus { outline: none; border-color: var(--ink); }
 .plist { display: flex; flex-direction: column; gap: 10px; }
 .pbtn { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1.5px solid var(--line); box-shadow: 0 3px 0 var(--line); border-radius: 18px; padding: 10px 14px; text-align: left; }
@@ -2243,11 +2243,14 @@ var Engine = (function () {
   function recheck(p, sk, day) {
     list.forEach(function (s) { var st = p.sk[s.id]; if (s.d === sk.d && s.l >= sk.l && st && st.pre && st.due > day + 1) st.due = day + 1; });
   }
-  // Démarrage sans test : programme de 6e supposé acquis (vérifié sur les deux premières semaines), apprentissage à partir de la 5e
-  function startMid(p, day) {
-    var k = 0; p.sk = {}; p.fast = {};
-    list.forEach(function (s) { if (s.l === 6) p.sk[s.id] = { b: 2, st: 0, due: day + 1 + (k++ % 12), n: 0, ok: 0, seen: [], pre: 1 }; });
-    p.placed = true; p.start = 'mid';
+  // Démarrage sans test, au niveau moyen de la classe : programmes des classes précédentes supposés acquis
+  // (vérifiés environ 3 notions par jour au fil des premières semaines), apprentissage à partir du niveau de la classe
+  function startMid(p, day, cls) {
+    cls = LEVELS.indexOf(cls) >= 0 ? cls : 4;
+    var pres = list.filter(function (s) { return s.l > cls; }), spread = Math.max(12, Math.ceil(pres.length / 3)), k = 0;
+    p.sk = {}; p.fast = {};
+    pres.forEach(function (s) { p.sk[s.id] = { b: 2, st: 0, due: day + 1 + (k++ % spread), n: 0, ok: 0, seen: [], pre: 1 }; });
+    p.placed = true; p.start = 'mid'; p.cls = cls;
   }
   function stars(st) { return !st || st.pre ? 0 : st.b >= 5 ? 3 : st.b >= 3 ? 2 : st.b >= 1 ? 1 : 0; }
   function frontier(p, dom) { // premières notions non acquises d'un domaine
@@ -2392,7 +2395,7 @@ var Engine = (function () {
       streak: { n: 0, last: null, best: 0, jok: 0 }, days: {}, sk: {}, badges: {},
       stats: { q: 0, ok: 0, sessions: 0, perfect: 0, dict: 0, hunt: 0, combo: 0, sec: 0 }, set: { goal: 1, sound: true, rate: 0.85 } };
   }
-  function newProfileMid(name, avatar) { var p = newProfile(name, avatar); startMid(p, today()); return p; }
+  function newProfileMid(name, avatar, cls) { var p = newProfile(name, avatar); startMid(p, today(), cls); return p; }
 
   return { init: init, byId: function (id) { return byId[id]; }, all: function () { return list; }, DOMS: DOMS, LEVELS: LEVELS, INTERVALS: INTERVALS,
     makeQuestion: makeQuestion, checkTyped: checkTyped, checkDict: checkDict, record: record, stOf: stOf, stars: stars,
@@ -2486,6 +2489,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
         <input type="text" id="pname" maxlength="16" autocapitalize="words" autocomplete="off" required>
         <label>Ton avatar</label>
         <div class="avs" id="avs">${AV.map((a, i) => `<button type="button" data-a="av" data-v="${a}" class="${i === 0 ? 'on' : ''}" aria-label="avatar ${i + 1}">${a}</button>`).join('')}</div>
+        <label for="pcls">Ta classe</label>
+        <select id="pcls">${[6, 5, 4, 3].map(l => `<option value="${l}" ${l === 4 ? 'selected' : ''}>${l}e</option>`).join('')}</select>
         <button class="btn" type="submit">C'est parti</button>
       </form>
       <p class="muted center">Fonctionne sans connexion. La progression reste sur cet appareil.</p>
@@ -2504,7 +2509,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
   }
   function foxSays() {
     const day = E.today(), due = E.dueList(P, day).length, s = E.streakNow(P, day), d = P.days[day], nextCh = P.read.length;
-    if (P.stats.sessions === 0) return 'Bienvenue ! Pas de test : on part du niveau 5e et je m\'adapte à tes réponses, vers le haut comme vers le bas.';
+    if (P.stats.sessions === 0) return `Bienvenue ! Pas de test : on part du niveau ${P.cls || 4}e et je m'adapte à tes réponses, vers le haut comme vers le bas.`;
     if (d && d.s >= 3) return 'Trois séances aujourd\'hui : beau travail. Le cerveau retient mieux quand on revient le lendemain. À demain ?';
     if (P.keys > 0 && nextCh < STORY.chapters.length) return `Tu as ${plural(P.keys, 'clé')} : l'épisode ${nextCh + 1} du Livre t'attend.`;
     if (P.streak.last === day - 2 && P.streak.jok > 0) return 'Tu as manqué hier, mais ton joker protège ta série. Une séance aujourd\'hui et elle continue.';
@@ -2516,7 +2521,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
   screens.home = function () {
     if (!P) return go('profiles');
     const day = E.today(), c = E.counts(P), g = E.grid(P), d = P.days[day], due = E.dueList(P, day).length, nb = Object.keys(P.badges).length;
-    if (!P.placed && P.stats.sessions === 0) { E.startMid(P, day); save(); } // anciens profils jamais commencés
+    if (!P.placed && P.stats.sessions === 0) { E.startMid(P, day, 4); save(); } // anciens profils jamais commencés
     const doms = ['O', 'C', 'G'].map(k => `<span>${E.DOMS[k]}</span><div class="segs">${E.LEVELS.map(l => `<div class="seg"><i style="width:${g[k][l].pct}%"></i><span>${l}e</span></div>`).join('')}</div>`).join('');
     const canRead = P.keys > 0 && P.read.length < STORY.chapters.length;
     view(`${header()}<div class="wrap">
@@ -2616,7 +2621,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
         <div class="setrow"><span>Sons</span><button class="sw ${P.set.sound ? 'on' : ''}" data-a="sound" aria-label="Sons" aria-pressed="${P.set.sound}"></button></div>
         <div class="setrow"><span>Dictée plus lente</span><button class="sw ${P.set.rate < 0.8 ? 'on' : ''}" data-a="rate" aria-label="Dictée plus lente" aria-pressed="${P.set.rate < 0.8}"></button></div>
         <p class="muted">Pour que l'entraînement soit utile, désactivez la correction automatique et les suggestions du clavier du téléphone pendant les séances. La dictée utilise la voix française du téléphone : elle doit être installée pour fonctionner hors ligne.</p>
-        <p class="muted">Point de départ : ${P.start === 'test' ? 'test de positionnement' : 'niveau moyen (programme de 6e supposé acquis et vérifié au fil des séances, apprentissage à partir de la 5e)'}. Ensuite, l'application avance plus vite quand les nouvelles notions sont réussies du premier coup, et revient en arrière quand une notion supposée acquise est ratée.</p>
+        <p class="muted">Point de départ : ${P.start === 'test' ? 'test de positionnement' : `niveau moyen de ${P.cls || 4}e (${P.cls === 6 ? 'tout le programme est appris depuis la 6e' : 'programmes des classes précédentes supposés acquis et vérifiés au fil des séances, apprentissage à partir de la ' + (P.cls || 4) + 'e'})`}. Ensuite, l'application avance plus vite quand les nouvelles notions sont réussies du premier coup, et revient en arrière quand une notion supposée acquise est ratée.</p>
         <button class="btn sec small" data-a="placement">Faire un test de positionnement (facultatif)</button></div>
       <div class="card"><h3>Sauvegarde</h3><p class="muted">La progression est enregistrée dans ce navigateur. Copiez ce code de temps en temps pour pouvoir la restaurer ou la transférer sur un autre appareil.</p>
         <textarea id="bk" rows="3" spellcheck="false" aria-label="Code de sauvegarde"></textarea>
@@ -2858,7 +2863,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
     ev.preventDefault();
     if (ev.target.id !== 'newp') return;
     const name = document.getElementById('pname').value.trim(); if (!name) return;
-    const on = document.querySelector('#avs .on'), p = E.newProfile(name, on ? on.dataset.v : AV[0]);
+    const on = document.querySelector('#avs .on'), p = E.newProfile(name, on ? on.dataset.v : AV[0], +document.getElementById('pcls').value);
     DB.profiles.push(p); DB.cur = p.id; P = p; save(); go('home');
   });
   document.addEventListener('keydown', ev => {
