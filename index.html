@@ -2203,17 +2203,53 @@ var Engine = (function () {
     st.n++; if (correct) st.ok++;
     if (typeof q.key === 'number') { st.seen.push(q.key); var max = Math.max(0, Math.min(8, sk.it.length - 3)); while (st.seen.length > max) st.seen.shift(); }
     if (opts.bonus && !correct) return { up: false, down: false };
-    var due = st.b === 0 || st.due <= day;
+    var due = st.b === 0 || st.due <= day, fast = false, jump = 0, gap = false;
+    if (!p.fast) p.fast = {};
     if (correct) {
       if (due) st.st++;
-      if (due && st.st >= NEED[st.b]) { st.b = Math.min(5, st.b + 1); st.st = 0; st.due = day + INTERVALS[st.b]; up = true; }
+      if (due && st.st >= NEED[st.b]) {
+        var from = st.b;
+        if (from === 0 && st.ok === st.n) { st.b = 2; fast = true; } // découverte sans faute : on saute un palier
+        else st.b = Math.min(5, st.b + 1);
+        st.st = 0; st.due = day + INTERVALS[st.b]; up = true;
+        if (st.b >= 3) { delete st.pre; delete st.miss; } // notion supposée désormais confirmée
+        if (from === 0) { // accélération : 3 découvertes sans faute d'affilée dans un domaine => niveau suivant
+          p.fast[sk.d] = fast ? (p.fast[sk.d] || 0) + 1 : 0;
+          if (p.fast[sk.d] >= 3 && presumeRest(p, sk.d, sk.l, day)) { jump = sk.l; p.fast[sk.d] = 0; }
+        }
+      }
     } else {
       st.st = 0;
-      if (st.b >= 1 && due) { st.b = st.b >= 2 ? st.b - 1 : 0; st.due = day + 1; down = true; }
+      if (st.pre && st.b >= 1) { // notion supposée acquise : une erreur = vérification demain, deux erreurs = on la réapprend
+        st.miss = (st.miss || 0) + 1;
+        if (st.miss >= 2) { st.b = 0; st.due = 0; delete st.pre; delete st.miss; down = true; gap = true; recheck(p, sk, day); }
+        else { st.b = 1; st.due = day + 1; down = true; }
+      } else if (st.b >= 1 && due) { st.b = st.b >= 2 ? st.b - 1 : 0; st.due = day + 1; down = true; }
+      if (st.b === 0 && st.n >= 4 && st.ok / st.n < 0.5) recheck(p, sk, day); // notion nouvelle qui coince : on revérifie les bases
+      if (p.fast[sk.d]) p.fast[sk.d] = 0;
     }
-    return { up: up, down: down, box: st.b };
+    return { up: up, down: down, box: st.b, fast: fast, jump: jump, gap: gap };
   }
-  function stars(st) { return !st ? 0 : st.b >= 5 ? 3 : st.b >= 3 ? 2 : st.b >= 1 ? 1 : 0; }
+  // Notions restantes d'un niveau supposées acquises (simplement vérifiées ensuite)
+  function presumeRest(p, d, l, day) {
+    var k = 0;
+    list.forEach(function (s) {
+      var st = p.sk[s.id];
+      if (s.d === d && s.l === l && (!st || (st.b === 0 && st.n === 0))) p.sk[s.id] = { b: 2, st: 0, due: day + 2 + (k++ % 8), n: 0, ok: 0, seen: [], pre: 1 };
+    });
+    return k > 0;
+  }
+  // Une lacune apparaît : les notions supposées acquises du même domaine, de ce niveau et en dessous, sont vérifiées dès demain
+  function recheck(p, sk, day) {
+    list.forEach(function (s) { var st = p.sk[s.id]; if (s.d === sk.d && s.l >= sk.l && st && st.pre && st.due > day + 1) st.due = day + 1; });
+  }
+  // Démarrage sans test : programme de 6e supposé acquis (vérifié sur les deux premières semaines), apprentissage à partir de la 5e
+  function startMid(p, day) {
+    var k = 0; p.sk = {}; p.fast = {};
+    list.forEach(function (s) { if (s.l === 6) p.sk[s.id] = { b: 2, st: 0, due: day + 1 + (k++ % 12), n: 0, ok: 0, seen: [], pre: 1 }; });
+    p.placed = true; p.start = 'mid';
+  }
+  function stars(st) { return !st || st.pre ? 0 : st.b >= 5 ? 3 : st.b >= 3 ? 2 : st.b >= 1 ? 1 : 0; }
   function frontier(p, dom) { // premières notions non acquises d'un domaine
     return list.filter(function (s) { return s.d === dom && (!p.sk[s.id] || p.sk[s.id].b === 0); });
   }
@@ -2267,9 +2303,9 @@ var Engine = (function () {
     var k = 0;
     list.forEach(function (s) {
       var r = res[s.d + s.l];
-      if (r && r.pass && r.wrong.indexOf(s.id) < 0) { p.sk[s.id] = { b: 2, st: 0, due: day + 1 + (k++ % 6), n: 0, ok: 0, seen: [] }; }
+      if (r && r.pass && r.wrong.indexOf(s.id) < 0) { p.sk[s.id] = { b: 2, st: 0, due: day + 1 + (k++ % 6), n: 0, ok: 0, seen: [], pre: 1 }; }
     });
-    p.placed = true;
+    p.placed = true; p.start = 'test'; p.fast = {};
   }
 
   /* ---------- XP, niveaux, série, trophées ---------- */
@@ -2356,12 +2392,13 @@ var Engine = (function () {
       streak: { n: 0, last: null, best: 0, jok: 0 }, days: {}, sk: {}, badges: {},
       stats: { q: 0, ok: 0, sessions: 0, perfect: 0, dict: 0, hunt: 0, combo: 0, sec: 0 }, set: { goal: 1, sound: true, rate: 0.85 } };
   }
+  function newProfileMid(name, avatar) { var p = newProfile(name, avatar); startMid(p, today()); return p; }
 
   return { init: init, byId: function (id) { return byId[id]; }, all: function () { return list; }, DOMS: DOMS, LEVELS: LEVELS, INTERVALS: INTERVALS,
     makeQuestion: makeQuestion, checkTyped: checkTyped, checkDict: checkDict, record: record, stOf: stOf, stars: stars,
     buildSession: buildSession, practice: practice, dictSession: dictSession, dueList: dueList, frontier: frontier,
-    placementPlan: placementPlan, applyPlacement: applyPlacement, levelInfo: levelInfo, xpFor: xpFor, touchDay: touchDay, streakNow: streakNow,
-    counts: counts, grid: grid, BADGES: BADGES, newBadges: newBadges, newProfile: newProfile, today: today, norm: norm, normSent: normSent, shuffle: shuffle, pick: pick, itemModes: itemModes };
+    placementPlan: placementPlan, applyPlacement: applyPlacement, startMid: startMid, levelInfo: levelInfo, xpFor: xpFor, touchDay: touchDay, streakNow: streakNow,
+    counts: counts, grid: grid, BADGES: BADGES, newBadges: newBadges, newProfile: newProfileMid, today: today, norm: norm, normSent: normSent, shuffle: shuffle, pick: pick, itemModes: itemModes };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
 
@@ -2467,7 +2504,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
   }
   function foxSays() {
     const day = E.today(), due = E.dueList(P, day).length, s = E.streakNow(P, day), d = P.days[day], nextCh = P.read.length;
-    if (!P.placed && P.stats.sessions === 0) return 'Bienvenue ! Commençons par un petit test pour savoir d\'où tu pars. Il n\'est pas noté.';
+    if (P.stats.sessions === 0) return 'Bienvenue ! Pas de test : on part du niveau 5e et je m\'adapte à tes réponses, vers le haut comme vers le bas.';
     if (d && d.s >= 3) return 'Trois séances aujourd\'hui : beau travail. Le cerveau retient mieux quand on revient le lendemain. À demain ?';
     if (P.keys > 0 && nextCh < STORY.chapters.length) return `Tu as ${plural(P.keys, 'clé')} : l'épisode ${nextCh + 1} du Livre t'attend.`;
     if (P.streak.last === day - 2 && P.streak.jok > 0) return 'Tu as manqué hier, mais ton joker protège ta série. Une séance aujourd\'hui et elle continue.';
@@ -2479,15 +2516,13 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
   screens.home = function () {
     if (!P) return go('profiles');
     const day = E.today(), c = E.counts(P), g = E.grid(P), d = P.days[day], due = E.dueList(P, day).length, nb = Object.keys(P.badges).length;
-    const needTest = !P.placed && P.stats.sessions === 0;
+    if (!P.placed && P.stats.sessions === 0) { E.startMid(P, day); save(); } // anciens profils jamais commencés
     const doms = ['O', 'C', 'G'].map(k => `<span>${E.DOMS[k]}</span><div class="segs">${E.LEVELS.map(l => `<div class="seg"><i style="width:${g[k][l].pct}%"></i><span>${l}e</span></div>`).join('')}</div>`).join('');
     const canRead = P.keys > 0 && P.read.length < STORY.chapters.length;
     view(`${header()}<div class="wrap">
       <div class="fox">${FOX}<div class="bubble">${esc(foxSays())}</div></div>
       <div class="card today">
-        ${needTest ? `<h2>Test de départ</h2><p class="muted">Une vingtaine de questions rapides pour repérer ce qui est su et ce qui reste à apprendre.</p>
-          <button class="btn" data-a="placement">Faire le test</button><button class="link" data-a="skiptest">Passer le test et tout reprendre depuis la 6e</button>`
-        : `<h2>${d && d.s ? 'Encore une séance ?' : 'Séance du jour'}</h2><p class="muted">Environ 7 minutes${due ? ' · ' + plural(due, 'notion') + ' à revoir' : ''} · de nouvelles notions</p>
+        ${`<h2>${d && d.s ? 'Encore une séance ?' : 'Séance du jour'}</h2><p class="muted">Environ 7 minutes${due ? ' · ' + plural(due, 'notion') + ' à revoir' : ''} · de nouvelles notions</p>
           <button class="btn ${d && d.s ? 'sec' : ''}" data-a="session">${d && d.s ? 'Refaire une séance' : 'Commencer'}</button>`}
       </div>
       <div class="tiles">
@@ -2506,6 +2541,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
   function starsHtml(st) { const n = E.stars(st); return `<span class="stars" aria-label="${n} étoiles sur 3">${[1, 2, 3].map(i => `<span class="${i <= n ? 'on' : ''}">${ic('star')}</span>`).join('')}</span>`; }
   function statusOf(st, day) {
     if (!st || (st.n === 0 && st.b === 0)) return 'à découvrir';
+    if (st.pre) return st.due <= day ? 'supposée acquise · à vérifier aujourd\'hui' : 'supposée acquise · vérification le ' + dateOf(st.due);
     if (st.b === 0) return 'en cours';
     if (st.b >= 5) return 'maîtrisée';
     return st.due <= day ? 'à revoir aujourd\'hui' : 'prochaine vérification le ' + dateOf(st.due);
@@ -2580,7 +2616,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
         <div class="setrow"><span>Sons</span><button class="sw ${P.set.sound ? 'on' : ''}" data-a="sound" aria-label="Sons" aria-pressed="${P.set.sound}"></button></div>
         <div class="setrow"><span>Dictée plus lente</span><button class="sw ${P.set.rate < 0.8 ? 'on' : ''}" data-a="rate" aria-label="Dictée plus lente" aria-pressed="${P.set.rate < 0.8}"></button></div>
         <p class="muted">Pour que l'entraînement soit utile, désactivez la correction automatique et les suggestions du clavier du téléphone pendant les séances. La dictée utilise la voix française du téléphone : elle doit être installée pour fonctionner hors ligne.</p>
-        <button class="btn sec small" data-a="placement">Refaire le test de départ</button></div>
+        <p class="muted">Point de départ : ${P.start === 'test' ? 'test de positionnement' : 'niveau moyen (programme de 6e supposé acquis et vérifié au fil des séances, apprentissage à partir de la 5e)'}. Ensuite, l'application avance plus vite quand les nouvelles notions sont réussies du premier coup, et revient en arrière quand une notion supposée acquise est ratée.</p>
+        <button class="btn sec small" data-a="placement">Faire un test de positionnement (facultatif)</button></div>
       <div class="card"><h3>Sauvegarde</h3><p class="muted">La progression est enregistrée dans ce navigateur. Copiez ce code de temps en temps pour pouvoir la restaurer ou la transférer sur un autre appareil.</p>
         <textarea id="bk" rows="3" spellcheck="false" aria-label="Code de sauvegarde"></textarea>
         <div class="row"><button class="btn sec small" data-a="export">Créer le code</button><button class="btn sec small" data-a="import">Restaurer ce code</button></div><p id="bkmsg" class="muted"></p>
@@ -2669,7 +2706,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
     if (!correct) { try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) { /* rien */ } }
     let stage = '';
     if (res.up) stage = res.box >= 5 ? 'Notion maîtrisée : trois étoiles !' : res.box === 1 ? 'Première étoile. Je te reposerai la question demain pour vérifier.' : `Palier franchi. Prochaine vérification dans ${E.INTERVALS[res.box]} jours.`;
-    if (res.down) stage = 'Cette notion a besoin d\'être revue : je te la reproposerai demain.';
+    if (res.fast) stage = 'Réussi du premier coup : cette notion passe directement au palier suivant.';
+    if (res.jump) stage = `Tu vas vite ! Le reste du niveau ${res.jump}e en ${E.DOMS[E.byId(q.sid).d].toLowerCase()} sera simplement vérifié, on avance.`;
+    if (res.down) stage = res.gap ? 'Cette notion est à reprendre : on la retravaille dès la prochaine séance, et je vérifie aussi les bases autour.' : 'Cette notion a besoin d\'être revue : je te la reproposerai demain.';
     const fb = correct
       ? `<div class="fb good" role="status"><h3>${ic('check', 's')}${extra.title || E.pick(PRAISE)}${xp ? `<span class="xpg num">+${xp} XP</span>` : ''}</h3>${extra.html || ''}${stage ? `<p class="rule">${stage}</p>` : ''}</div>`
       : `<div class="fb bad" role="status"><h3>${ic('cross', 's')}${extra.title || 'Pas tout à fait'}</h3>${extra.html || ''}<p class="sol">${solution(q)}</p><p class="rule">${esc(q.rule)}</p><p class="rule"><b>Astuce :</b> ${esc(q.tip)}</p>${stage ? `<p class="rule">${stage}</p>` : ''}</div>`;
@@ -2742,7 +2781,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Engine;
     session: () => startRun('session', E.buildSession(P, E.today())),
     practice: d => startRun('practice', E.practice(d.id, 6)),
     dictee: () => startRun('dict', E.dictSession(P)),
-    placement: () => { if (P.stats.q > 0) modal(`<h3>Refaire le test de départ ?</h3><p>Le test remplace l'avancement actuel des notions. Les XP, les trophées et les épisodes lus sont conservés.</p><button class="btn" data-a="placego">Refaire le test</button><button class="btn sec" data-a="close">Annuler</button>`); else startPlacement(); },
+    placement: () => { if (P.stats.q > 0) modal(`<h3>Faire un test de positionnement ?</h3><p>Le test remplace l'avancement actuel des notions. Les XP, les trophées et les épisodes lus sont conservés.</p><button class="btn" data-a="placego">Refaire le test</button><button class="btn sec" data-a="close">Annuler</button>`); else startPlacement(); },
     placego: () => { closeModal(); startPlacement(); },
     skiptest: () => { P.placed = true; save(); screens.home(); },
     close: closeModal,
